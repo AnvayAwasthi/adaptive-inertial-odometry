@@ -73,16 +73,10 @@ def quat_rotate(q, v):
     return v + 2.0 * (w * uv + np.cross(u, uv))
 
 
-# Assumes the walker is at rest at t=0 (v0 = 0).
-# Naive dead reckoning: rotate gravity-free acceleration into the world frame
-# using the Tango orientation, then double-integrate in the horizontal plane.
 linacc = df[["linacce_x", "linacce_y", "linacce_z"]].to_numpy()
 ori = df[["ori_w", "ori_x", "ori_y", "ori_z"]].to_numpy()
 ori /= np.linalg.norm(ori, axis=1, keepdims=True)
 
-# Sanity check on rotation direction: device-frame gravity rotated into the
-# world frame should land on the Z axis (about +9.8 or -9.8 m/s^2, depending on the
-# dataset's sign convention) with X/Y near zero.
 grav = df[["grav_x", "grav_y", "grav_z"]].to_numpy()
 g_world = quat_rotate(ori, grav).mean(axis=0)
 print(f"Gravity in world frame (mean): [{g_world[0]:.2f}, {g_world[1]:.2f}, {g_world[2]:.2f}]")
@@ -96,7 +90,7 @@ v = np.cumsum(a_xy * dts, axis=0)
 p_pred = pos[0] + np.cumsum(v * dts, axis=0)
 
 errors = np.linalg.norm(p_pred - pos, axis=1)
-ate = np.sqrt(np.mean(errors**2))  # RMSE over every timestep
+ate = np.sqrt(np.mean(errors**2))
 final_err = errors[-1]
 print(f"Naive dead reckoning over {total_dist:.1f} m walked: "
       f"ATE (RMSE) = {ate:.1f} m | final error = {final_err:.1f} m")
