@@ -16,7 +16,6 @@ SEED = 42
 
 
 def get_placement(walk_name: str) -> str:
-    """Identify phone placement (hand, bag, leg, body) from the RIDI folder name."""
     name = walk_name.lower()
     for placement in ("hand", "bag", "leg", "body"):
         if placement in name:
@@ -31,10 +30,7 @@ def create_or_load_splits(
     val_ratio: float = 0.15,
     seed: int = SEED,
 ) -> dict[str, list[str]]:
-    """
-    Create (or reload) a deterministic 70/15/15 walk-level split stratified by placement.
-    Splitting whole walks prevents data leakage between train, val, and test.
-    """
+    """70/15/15 split by whole walks, stratified by placement. Reuses splits.json if it exists."""
     splits_file = Path(splits_path)
     if splits_file.exists():
         with open(splits_file, "r", encoding="utf-8") as f:
@@ -76,14 +72,7 @@ def slice_walk_windows(
     window_size: int = WINDOW_SIZE,
     stride: int = EVAL_STRIDE,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]:
-    """
-    Slice one preprocessed walk into (window_size, 6) IMU chunks and (2,) displacement targets.
-    Skips any window that spans a timestamp dropout (gap_idx).
-
-    Returns X, y, starts, segment_ids, skipped. segment_ids[k] numbers the run of
-    consecutive kept windows that window k belongs to: it increments whenever windows
-    were skipped, so displacements must only be chained within one segment.
-    """
+    """Cut a walk into windows and displacement targets. Windows crossing a gap are skipped and start a new segment."""
     imu = walk["imu_world"]
     pos = walk["pos"]
     gap_idx = walk["gap_idx"]
@@ -129,14 +118,7 @@ def slice_walk_windows(
 
 
 def reconstruct_trajectory(walk_record: dict, y_pred: np.ndarray) -> list[np.ndarray]:
-    """
-    Chain predicted per-window displacements into 2D trajectories, one per segment.
-
-    Each segment starts at its Tango anchor position (segment_pos_init) and is
-    cumulatively summed; no displacement is ever chained across a skipped gap.
-    Only meaningful for EVAL_STRIDE == window_size (non-overlapping windows).
-    Returns a list of (n_windows_in_segment + 1, 2) arrays.
-    """
+    """Chain window displacements into one path per segment, never across a gap."""
     seg_ids = walk_record["segment_ids"]
     trajectories = []
     for seg, anchor in enumerate(walk_record["segment_pos_init"]):
@@ -151,7 +133,7 @@ def build_dataset(
     window_size: int = WINDOW_SIZE,
     ori_prefix: str = DEFAULT_ORI_PREFIX,
 ) -> dict[str, dict]:
-    """Load all walks, assign them via splits.json, and return windowed train/val/test arrays."""
+    """Windowed train, val and test arrays for all walks."""
     files = get_ridi_files(ridi_dir)
     splits = create_or_load_splits(files, splits_path=splits_path)
     path_by_name = {p.parent.parent.name: p for p in files}

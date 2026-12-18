@@ -20,14 +20,14 @@ DEFAULT_ORI_PREFIX = "rv"
 
 
 def quat_rotate(q: np.ndarray, v: np.ndarray) -> np.ndarray:
-    """Rotate 3D vectors v (N, 3) by unit quaternions q (N, 4) in (w, x, y, z) order."""
+    """Rotate vectors v (N, 3) by unit quaternions q (N, 4), w x y z order."""
     w, u = q[:, :1], q[:, 1:]
     uv = np.cross(u, v)
     return v + 2.0 * (w * uv + np.cross(u, uv))
 
 
 def quat_multiply(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Hamilton product a * b for quaternions (N, 4) or (4,) in (w, x, y, z) order."""
+    """Quaternion product a * b."""
     aw, ax, ay, az = np.moveaxis(np.asarray(a), -1, 0)
     bw, bx, by, bz = np.moveaxis(np.asarray(b), -1, 0)
     return np.stack([
@@ -39,18 +39,16 @@ def quat_multiply(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def quat_conj(q: np.ndarray) -> np.ndarray:
-    """Conjugate (= inverse for unit quaternions)."""
     return np.asarray(q) * np.array([1.0, -1.0, -1.0, -1.0])
 
 
 def quat_yaw(q: np.ndarray) -> np.ndarray:
-    """Z-axis (yaw) angle in radians of quaternions (N, 4) or (4,), ZYX convention."""
+    """Yaw angle in radians about z."""
     w, x, y, z = np.moveaxis(np.asarray(q), -1, 0)
     return np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
 
 def yaw_quat(yaw: float) -> np.ndarray:
-    """Pure rotation of `yaw` radians about world +z."""
     return np.array([np.cos(yaw / 2.0), 0.0, 0.0, np.sin(yaw / 2.0)])
 
 
@@ -59,7 +57,6 @@ def normalize_quat(q: np.ndarray) -> np.ndarray:
 
 
 def get_ridi_files(ridi_dir: str = "data/ridi") -> list[Path]:
-    """Return all sorted RIDI processed/data.csv walk paths."""
     files = sorted(Path(ridi_dir).rglob("processed/data.csv"))
     if not files:
         raise FileNotFoundError(f"No processed/data.csv files found under {ridi_dir}")
@@ -67,32 +64,7 @@ def get_ridi_files(ridi_dir: str = "data/ridi") -> list[Path]:
 
 
 def load_ridi_walk(csv_path: Path | str, ori_prefix: str = DEFAULT_ORI_PREFIX) -> dict:
-    """
-    Load one RIDI walk and rotate IMU signals from phone frame to flat world frame.
-
-    ori_prefix selects the orientation source:
-      - "rv"  (default): phone's Android rotation vector. Its heading is referenced to
-        magnetic north, so we apply ONE constant yaw correction about +z, computed at
-        t=0 only, to bring it into Tango's x/y frame (where pos_x/pos_y live). After
-        t=0 no ground-truth orientation is used, so heading drift is the phone's own.
-      - "ori": Tango ground-truth orientation (no alignment needed; for ablation).
-
-    Returns a dict with:
-      - walk_name, path, t, dt, fs, duration, total_dist
-      - imu_world: (N, 6) -> [linacc_world (3), gyro_world (3)]
-      - pos: (N, 2) -> Tango ground-truth [pos_x, pos_y]
-      - acc_raw, acc_world: (N, 3) -> raw accel before/after rotation (for plotting)
-      - grav_world_mean: (3,) -> world-frame gravity sanity check
-      - acc_world_mean: (3,) -> mean raw accel in world frame (independent of grav_* fusion)
-      - max_tilt_deg: worst per-sample angle between world-frame gravity and +z
-      - max_gap: largest timestamp step (s)
-      - gap_idx: indices i where t[i+1] - t[i] > MAX_GAP_S (split walks / drop windows here)
-      - has_nan: bool (informational only; rows are not dropped)
-      - ori_prefix: orientation source used
-      - yaw_offset_deg: constant yaw correction applied at t=0 (0.0 for "ori")
-      - heading_err_deg_max / heading_err_deg_final: yaw disagreement vs. Tango
-        after alignment (max over walk / at last sample); 0.0 for "ori"
-    """
+    """Load one walk and rotate the IMU data into the world frame. ori_prefix is rv (phone, yaw matched to Tango at t=0) or ori (Tango)."""
     csv_path = Path(csv_path)
     walk_name = csv_path.parent.parent.name
     df = pd.read_csv(csv_path)
@@ -151,6 +123,7 @@ def load_ridi_walk(csv_path: Path | str, ori_prefix: str = DEFAULT_ORI_PREFIX) -
         "duration": float(t[-1]),
         "total_dist": total_dist,
         "imu_world": imu_world,
+        "ori_world": ori,
         "pos": pos,
         "acc_raw": acc_raw,
         "acc_world": acc_world,
@@ -168,7 +141,6 @@ def load_ridi_walk(csv_path: Path | str, ori_prefix: str = DEFAULT_ORI_PREFIX) -
 
 
 def plot_alignment_comparison(walk: dict, save_path: str = "plots/04_before_after_alignment.png") -> None:
-    """Plot 10s slice of raw phone accel vs. rotated world-frame accel."""
     t = walk["t"]
     t_start = 10.0 if t[-1] > 20.0 else 0.0
     mask = (t >= t_start) & (t <= t_start + 10.0)
@@ -199,7 +171,7 @@ def plot_alignment_comparison(walk: dict, save_path: str = "plots/04_before_afte
 
 
 def audit_ridi_dataset(ridi_dir: str = "data/ridi", ori_prefix: str = DEFAULT_ORI_PREFIX) -> None:
-    """Validate all RIDI walks for NaNs, sampling rate, and gravity alignment."""
+    """Check every walk for NaNs, sample rate, gravity, tilt and gaps."""
     files = get_ridi_files(ridi_dir)
     print(f"Auditing {len(files)} RIDI walks (orientation source: {ori_prefix})...\n")
     heading_max, heading_final = [], []
