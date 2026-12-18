@@ -1,5 +1,6 @@
 venv/
-data/
+data/*
+!data/splits.json
 __pycache__/
 *.pyc
 .ipynb_checkpoints/
