@@ -23,8 +23,8 @@ PROMINENCE_GRID = (0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0)
 HEADING_INIT_DIST_M = 2.0
 
 
-def load_split(split: str, ori_prefix: str = DEFAULT_ORI_PREFIX) -> list[dict]:
-    """Load a split with its eval windows and segments."""
+def load_split(split: str, ori_prefix: str = DEFAULT_ORI_PREFIX, stride: int = EVAL_STRIDE) -> list[dict]:
+    """Load a split with its windows and segments."""
     files = get_ridi_files(str(RIDI_DIR))
     splits = create_or_load_splits(files, splits_path=str(SPLITS_PATH))
     path_by_name = {p.parent.parent.name: p for p in files}
@@ -32,7 +32,7 @@ def load_split(split: str, ori_prefix: str = DEFAULT_ORI_PREFIX) -> list[dict]:
     walks = []
     for name in splits[split]:
         walk = load_ridi_walk(path_by_name[name], ori_prefix=ori_prefix)
-        _, y, starts, seg, _ = slice_walk_windows(walk, stride=EVAL_STRIDE)
+        _, y, starts, seg, _ = slice_walk_windows(walk, stride=stride)
         if len(y) == 0:
             continue
         walk["placement"] = get_placement(name)
@@ -148,56 +148,64 @@ def run_baselines(split: str = "test", ori_prefix: str = DEFAULT_ORI_PREFIX, sav
 
     summaries, per_walk = {}, {}
     for name, (predict, fitted) in predictors.items():
-        walk_metrics = []
-        for w in eval_walks:
-            m = evaluate_walk(w["y_true"], predict(w), segment_ids=w["segment_ids"], segment_pos_init=w["segment_pos_init"])
-            m["walk_name"], m["placement"] = w["walk_name"], w["placement"]
-            walk_metrics.append(m)
+        walk_metrics = evaluate_predictor(predict, eval_walks)
         summary = summarize_results(walk_metrics)
         summary.update({"split": split, "ori_prefix": ori_prefix, "fitted_on_train": fitted})
         summaries[name], per_walk[name] = summary, walk_metrics
         if save:
             save_benchmark(f"{name}_{ori_prefix}_{split}", summary)
 
-    _print_table(summaries, split, ori_prefix, len(eval_walks))
+    print_table(summaries, f"Baselines on {split} ({len(eval_walks)} walks, ori_prefix='{ori_prefix}')")
+    print(f"PDR fitted on train: step length {pdr_params['step_len_m']} m, peak prominence {pdr_params['prominence']} m/s²")
     if plot:
-        _plot(per_walk, split, ori_prefix)
+        plot_paths(per_walk, pick_by="pdr",
+                   styles={"double_integration": ("tab:orange", "--"), "pdr": ("tab:green", "-")},
+                   title=f"Baselines vs. truth, typical {split} walk per placement ({ori_prefix})",
+                   out_name=f"05_baselines_{split}_{ori_prefix}.png")
     return summaries
 
 
-def _print_table(summaries: dict, split: str, ori_prefix: str, n_walks: int) -> None:
+def evaluate_predictor(predict, walks: list[dict]) -> list[dict]:
+    """Score predict(walk) -> (n_windows, 2) on every walk."""
+    walk_metrics = []
+    for w in walks:
+        m = evaluate_walk(w["y_true"], predict(w), segment_ids=w["segment_ids"], segment_pos_init=w["segment_pos_init"])
+        m["walk_name"], m["placement"] = w["walk_name"], w["placement"]
+        walk_metrics.append(m)
+    return walk_metrics
+
+
+def print_table(summaries: dict, title: str) -> None:
     cols = [("WinErr", "per_window_err_m"), ("WinMed", "per_window_err_median_m"), ("ATE", "ate_m"),
             ("RTE10m", "rte_10m_m"), ("RTE60s", "rte_60s_m"), ("Final", "final_err_m"), ("Drift%", "drift_pct")]
-    print(f"\n=== Baselines on {split} ({n_walks} walks, ori_prefix='{ori_prefix}'), metres unless % ===")
+    print(f"\n=== {title}, metres unless % ===")
     print(f"{'Method':20s}" + "".join(f"{c:>9s}" for c, _ in cols))
     for name, s in summaries.items():
         print(f"{name:20s}" + "".join(f"{s[k]:9.2f}" for _, k in cols))
-    pdr = summaries["pdr"]["fitted_on_train"]
-    print(f"PDR fitted on train: step length {pdr['step_len_m']} m, peak prominence {pdr['prominence']} m/s²")
 
 
-def _plot(per_walk: dict, split: str, ori_prefix: str) -> None:
+def plot_paths(per_walk: dict, pick_by: str, styles: dict, title: str, out_name: str) -> None:
+    """True vs predicted paths for the median ATE walk (by pick_by) of each placement."""
     by_place = {}
-    for m in per_walk["pdr"]:
+    for m in per_walk[pick_by]:
         by_place.setdefault(m["placement"], []).append(m)
     picks = []
     for place in sorted(by_place)[:4]:
         ms = sorted(by_place[place], key=lambda m: m["ate_m"])
         picks.append(ms[len(ms) // 2]["walk_name"])
 
-    styles = {"double_integration": ("tab:orange", "--"), "pdr": ("tab:green", "-")}
     fig, axes = plt.subplots(2, 2, figsize=(12, 11))
     for ax, walk_name in zip(axes.flat, picks):
         lookup = {name: next(m for m in ms if m["walk_name"] == walk_name) for name, ms in per_walk.items()}
-        for k, path in enumerate(lookup["pdr"]["paths_true"]):
+        for k, path in enumerate(lookup[pick_by]["paths_true"]):
             ax.plot(path[:, 0], path[:, 1], color="black", lw=2, label="True (Tango)" if k == 0 else None)
         for name, (color, ls) in styles.items():
             for k, path in enumerate(lookup[name]["paths_pred"]):
                 label = f"{name} (ATE {lookup[name]['ate_m']:.1f} m)" if k == 0 else None
                 ax.plot(path[:, 0], path[:, 1], color=color, ls=ls, lw=1.5, label=label)
-        start = lookup["pdr"]["paths_true"][0][0]
+        start = lookup[pick_by]["paths_true"][0][0]
         ax.scatter(*start, color="black", s=50, zorder=5)
-        ax.set_title(f"{walk_name} ({lookup['pdr']['placement']})", fontsize=11)
+        ax.set_title(f"{walk_name} ({lookup[pick_by]['placement']})", fontsize=11)
         ax.set_xlabel("X (m)")
         ax.set_ylabel("Y (m)")
         ax.axis("equal")
@@ -206,10 +214,10 @@ def _plot(per_walk: dict, split: str, ori_prefix: str) -> None:
     for ax in list(axes.flat)[len(picks):]:
         ax.axis("off")
 
-    fig.suptitle(f"Baselines vs. truth, typical {split} walk per placement ({ori_prefix})", fontsize=13, fontweight="bold")
+    fig.suptitle(title, fontsize=13, fontweight="bold")
     fig.tight_layout(rect=(0, 0, 1, 0.96))
     PLOTS_DIR.mkdir(parents=True, exist_ok=True)
-    out = PLOTS_DIR / f"05_baselines_{split}_{ori_prefix}.png"
+    out = PLOTS_DIR / out_name
     fig.savefig(out, dpi=150)
     plt.close(fig)
     print(f"Saved {out.relative_to(REPO_ROOT)}")

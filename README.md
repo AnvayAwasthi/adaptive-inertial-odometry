@@ -17,6 +17,8 @@ Put the data in data/ridi. The data folder is gitignored except for data/splits.
 - src/windowing.py: splits walks into train, val and test (whole walks only), and cuts them into 200 sample windows
 - src/metrics.py: all the scoring stuff (ATE, RTE, final error etc)
 - src/baselines.py: simple baselines to compare against
+- src/features.py: turns each 1 second window into 66 numbers (spread, step count, bounce frequency etc) for the tree models
+- src/train_classical.py: trains Random Forest and XGBoost, picks settings on val, scores on test
 
 To run:
 
@@ -24,7 +26,10 @@ To run:
 python src/preprocessing.py rv
 python src/windowing.py
 python src/baselines.py test
+python src/train_classical.py rv
 ```
+
+Install stuff with `pip install -r requirements.txt`.
 
 I'm using the phone's own orientation (rv) by default. Its idea of forward doesn't match Tango's, so I fix that once at the start of each walk. Tango's orientation (ori) is only there to compare against since a normal phone wouldn't have it.
 
@@ -39,16 +44,28 @@ Baselines on the test walks (ATE in metres, lower is better):
 - Double integration: 72.5
 - Step counting (PDR): 6.7
 
-So double integration is actually worse than doing nothing lol. PDR is the one to beat.
+So double integration is actually worse than doing nothing lol.
+
+Then the tree models, same test walks:
+
+- Random Forest: 4.3
+- XGBoost: 3.8
+
+So XGBoost cuts the PDR error by about 43%. And PDR gets a bit of help here, it borrows the true starting direction from Tango, the tree models don't.
+
+The trick that made this work: the models don't predict the movement in world directions. They predict it relative to the way the phone is facing ("0.6 m forward, 0.1 m left") and then I rotate it back. In world directions the walking angle jumps all over the place, but relative to the phone it barely changes during a walk.
+
+Bag walks are still the worst (XGBoost ATE around 8 m vs under 2 m for body and leg). With Tango's orientation instead of the phone's, XGBoost gets 2.9, so the phone's orientation drift costs about a metre.
 
 ## Progress
 
 Phase 1 is done. That's loading and cleaning the data, splitting it, cutting it into windows, the metrics and the baselines.
 
+Random Forest and XGBoost are done, each run with rv and ori.
+
 Next up:
 
-- Random Forest and XGBoost
 - 1D CNN and LSTM
-- Compare rv vs ori on the trained models
+- Write up the rv vs ori comparison properly
 - OxIOD
 - Report
